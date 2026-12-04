@@ -360,7 +360,7 @@ def previous_run(db: sqlite3.Connection, kind: str = "full") -> dict[str, dict]:
 
 # -------------------------------------------------------------------- alerts
 ALERT_LEVELS = ("critical", "high")
-SEV_ICON = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "⚪"}
+SEV_ICON = {"critical": "🚨", "high": "🔴", "medium": "🟡", "low": "🟢", "info": "⚪"}
 
 
 def telegram_send(text: str) -> None:

@@ -33,8 +33,8 @@ DB_PATH = DATA_DIR / "watchdog.db"
 REPORT_DIR = DATA_DIR / "reports"
 
 ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "ok": 5}
-COLOR = {"critical": "#c62828", "high": "#ef6c00", "medium": "#f9a825",
-         "low": "#1e88e5", "info": "#90a4ae", "ok": "#2e7d32", "down": "#c62828", "up": "#2e7d32"}
+COLOR = {"critical": "#7f0000", "high": "#e53935", "medium": "#f9a825",
+         "low": "#43a047", "info": "#90a4ae", "ok": "#2e7d32", "down": "#c62828", "up": "#2e7d32"}
 
 CSS = """
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:0;background:#f5f6f8;color:#1c1f24}
