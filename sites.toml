@@ -10,15 +10,71 @@ timeout_seconds = 15
 ssl_warn_days = 21          # warn when cert expires within this many days
 user_agent = "bt-watchdog/0.1 (+security monitoring; contact: you@example.bt)"
 
+# ---------------------------------------------------------------- banks
 [[site]]
-name = "Our main site"
-url = "https://www.example.bt"
-owner = "GFL"
-permission = true
-permission_date = "2026-12-04"
+name = "Bank of Bhutan"
+url = "https://www.bob.bt"
+owner = "Bank of Bhutan Ltd."
+permission = false
 
 [[site]]
-name = "Partner portal"
-url = "https://partner.example.bt"
-owner = "Partner Co."
+name = "Bhutan National Bank"
+url = "https://bnb.bt"
+owner = "Bhutan National Bank Ltd."
 permission = false
+
+[[site]]
+name = "Druk PNB Bank"
+url = "https://drukpnbbank.bt"
+owner = "Druk PNB Bank Ltd."
+permission = false
+
+[[site]]
+name = "T Bank"
+url = "https://tbank.bt"
+owner = "T Bank Ltd."
+permission = false
+
+[[site]]
+name = "Bhutan Development Bank"
+url = "https://bdb.bt"
+owner = "Bhutan Development Bank Ltd."
+permission = false
+
+[[site]]
+name = "DK Bank"
+url = "https://dk.bt"
+owner = "Digital Kidu Bank Ltd."
+permission = false
+
+# ------------------------------------------------------ other financial
+[[site]]
+name = "GFL"
+url = "https://gfl.bt"
+owner = "GFL"
+permission = false   # set true (+ permission_date) only with written permission
+
+# Other financial sites found online. Remove the # to monitor them too.
+# [[site]]
+# name = "Royal Monetary Authority"
+# url = "https://www.rma.org.bt"
+# owner = "Royal Monetary Authority of Bhutan"
+# permission = false
+#
+# [[site]]
+# name = "Royal Insurance Corporation of Bhutan"
+# url = "https://www.ricb.bt"
+# owner = "RICBL"
+# permission = false
+#
+# [[site]]
+# name = "Bhutan Insurance Limited"
+# url = "https://www.bil.bt"
+# owner = "Bhutan Insurance Ltd."
+# permission = false
+#
+# [[site]]
+# name = "National Pension and Provident Fund"
+# url = "https://www.nppf.org.bt"
+# owner = "NPPF"
+# permission = false
