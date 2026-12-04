@@ -1,0 +1,24 @@
+# bt-watchdog site list
+#
+# permission = true  -> site owner gave WRITTEN permission. Enables the
+#                       "leaked files" check (asks for a few known paths).
+# permission = false -> only public, passive checks (SSL, DNS, headers,
+#                       uptime, defacement of the homepage).
+
+[settings]
+timeout_seconds = 15
+ssl_warn_days = 21          # warn when cert expires within this many days
+user_agent = "bt-watchdog/0.1 (+security monitoring; contact: you@example.bt)"
+
+[[site]]
+name = "Our main site"
+url = "https://www.example.bt"
+owner = "GFL"
+permission = true
+permission_date = "2026-12-04"
+
+[[site]]
+name = "Partner portal"
+url = "https://partner.example.bt"
+owner = "Partner Co."
+permission = false
