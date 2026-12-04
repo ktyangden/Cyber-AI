@@ -8,7 +8,7 @@ Python 3.11+ standard library only (no pip install needed).
 Usage:
     python watchdog.py                       # run checks, AI report if key set
     python watchdog.py --no-ai               # plain report, no LLM
-    python watchdog.py --email               # also email the report
+    python watchdog.py --telegram            # alerts + full report to Telegram
     python watchdog.py --reset-baseline URL  # accept current page as "good"
 """
 from __future__ import annotations
@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import smtplib
 import socket
 import sqlite3
 import ssl
@@ -31,7 +30,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, asdict
-from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -369,10 +367,26 @@ def telegram_send(text: str) -> None:
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not token or not chat:
         raise RuntimeError("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set")
-    for i in range(0, len(text), 4000):  # Telegram limit is 4096 chars
-        data = urllib.parse.urlencode({"chat_id": chat, "text": text[i:i + 4000],
+    # Telegram limit is 4096 chars per message: split on line breaks where possible.
+    chunks, cur = [], ""
+    for line in text.splitlines(keepends=True):
+        while len(line) > 4000:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.append(line[:4000])
+            line = line[4000:]
+        if len(cur) + len(line) > 4000:
+            chunks.append(cur)
+            cur = ""
+        cur += line
+    if cur.strip():
+        chunks.append(cur)
+    for chunk in chunks:
+        data = urllib.parse.urlencode({"chat_id": chat, "text": chunk,
                                        "disable_web_page_preview": "true"}).encode()
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=20).read()
+        time.sleep(1)  # stay under Telegram's rate limit for long reports
 
 
 def send_alerts(results: list[SiteResult], db: sqlite3.Connection, resend_hours: int,
@@ -487,32 +501,15 @@ def ai_summary(raw: str, dzongkha: bool) -> str:
     return "".join(b.get("text", "") for b in data["content"])
 
 
-def send_email(subject: str, text: str) -> None:
-    need = ["SMTP_HOST", "MAIL_FROM", "MAIL_TO"]
-    missing = [n for n in need if not os.getenv(n)]
-    if missing:
-        raise RuntimeError(f"Email not sent, missing env: {', '.join(missing)}")
-    msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject, os.environ["MAIL_FROM"], os.environ["MAIL_TO"]
-    msg.set_content(text)
-    port = int(os.getenv("SMTP_PORT", "587"))
-    with smtplib.SMTP(os.environ["SMTP_HOST"], port, timeout=30) as s:
-        if port != 25:
-            s.starttls()
-        if os.getenv("SMTP_USER"):
-            s.login(os.environ["SMTP_USER"], os.environ.get("SMTP_PASS", ""))
-        s.send_message(msg)
-
-
 # ---------------------------------------------------------------------- main
 def main() -> int:
     ap = argparse.ArgumentParser(description="Weekly security health check for .bt websites")
     ap.add_argument("--config", default=str(HERE / "sites.toml"))
     ap.add_argument("--no-ai", action="store_true", help="skip the LLM summary")
     ap.add_argument("--dzongkha", action="store_true", help="add a Dzongkha summary (AI)")
-    ap.add_argument("--email", action="store_true", help="email the report (SMTP_* env vars)")
     ap.add_argument("--reset-baseline", metavar="URL", help="accept current homepage of URL as good")
-    ap.add_argument("--telegram", action="store_true", help="send Telegram alerts for CRITICAL/HIGH")
+    ap.add_argument("--telegram", action="store_true",
+                    help="send CRITICAL/HIGH alerts and the full report to Telegram")
     ap.add_argument("--quick", action="store_true",
                     help="fast alert run (e.g. hourly): no AI, no report file, no leak checks; implies --telegram")
     ap.add_argument("--resend-hours", type=int, default=24, help="re-alert a still-broken item after N hours")
@@ -573,14 +570,14 @@ def main() -> int:
     out.write_text(report, encoding="utf-8")
     print(f"\nReport saved: {out}")
 
-    if args.email:
+    if args.telegram:
         worst = min((r.worst for r in results), key=lambda w: SEVERITY_ORDER.get(w, 9))
-        subject = f"[bt-watchdog] {dt.date.today()} — worst: {worst.upper()} ({len(results)} sites)"
+        header = f"📋 bt-watchdog weekly report — {dt.date.today()}\nWorst: {worst.upper()} ({len(results)} sites)\n\n"
         try:
-            send_email(subject, report)
-            print("Email sent.")
+            telegram_send(header + report)
+            print("Telegram: report sent.")
         except Exception as e:
-            print(f"Email failed: {e}", file=sys.stderr)
+            print(f"Telegram report failed: {e}", file=sys.stderr)
 
     critical = any(r.worst == "critical" for r in results)
     return 2 if critical else 0

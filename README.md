@@ -7,7 +7,7 @@ Pure Python 3.11+ standard library, so nothing to `pip install`.
 
 GitHub Actions runs the checks on a schedule (hourly quick check, full check every Monday 08:00 Bhutan time) and publishes the dashboard to GitHub Pages.
 
-> ⚠️ **Read this first.** On normal GitHub plans (Free/Pro/Team) a Pages site is **public to the whole internet**, even when the repo is private. So by default the workflow publishes a **safe status page only** (up/down, speed, SSL days), with no findings, software versions or reports. Full details go to you by **Telegram and email**.
+> ⚠️ **Read this first.** On normal GitHub plans (Free/Pro/Team) a Pages site is **public to the whole internet**, even when the repo is private. So by default the workflow publishes a **safe status page only** (up/down, speed, SSL days), with no findings, software versions or reports. Full details go to you by **Telegram** only.
 > Publish the full dashboard (`PAGES_MODE=full`) **only** with GitHub Enterprise Cloud and the Pages visibility set to **Private**.
 
 ### Steps
@@ -18,9 +18,8 @@ GitHub Actions runs the checks on a schedule (hourly quick check, full check eve
 3. **Settings → Secrets and variables → Actions → Secrets.** Add what you use:
    | Secret | Needed for |
    |---|---|
-   | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | instant alerts |
+   | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | instant alerts + weekly report |
    | `ANTHROPIC_API_KEY` | AI weekly report (skipped if not set) |
-   | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `MAIL_TO` | weekly email |
    | `SITES_TOML` *(optional)* | paste your whole site list here to keep it out of the repo; otherwise `sites.toml` is used |
 4. *(Optional)* **Variables** tab: `PAGES_MODE` = `public` (default) or `full`; `ANTHROPIC_MODEL`.
 5. **Actions → bt-watchdog → Run workflow** to test it now. Your status page appears at `https://<you>.github.io/<repo>/`.
@@ -62,17 +61,11 @@ Each run is compared with the last one, so new problems are tagged `[NEW]` and f
    python3 watchdog.py              # checks + AI report
    python3 watchdog.py --no-ai      # checks only
    python3 watchdog.py --dzongkha   # add a Dzongkha summary
-   python3 watchdog.py --email      # also email it
+   python3 watchdog.py --telegram   # send alerts + the full report to Telegram
    ```
    Reports are saved to `reports/report_YYYY-MM-DD.md`. History and baselines are kept in `watchdog.db`.
 
-## Email
-```bash
-export SMTP_HOST=smtp.example.bt SMTP_PORT=587 SMTP_USER=... SMTP_PASS=...
-export MAIL_FROM=watchdog@example.bt MAIL_TO=it-team@example.bt
-```
-
-## Telegram alerts (instant)
+## Telegram (alerts + weekly report)
 1. In Telegram, message **@BotFather** → `/newbot` → copy the token.
 2. Add the bot to your IT group (or message it directly), then open
    `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat.id` (group IDs start with `-`).
@@ -80,7 +73,8 @@ export MAIL_FROM=watchdog@example.bt MAIL_TO=it-team@example.bt
    ```bash
    export TELEGRAM_BOT_TOKEN=123456:ABC...  TELEGRAM_CHAT_ID=-100123456789
    ```
-- `--telegram` sends CRITICAL and HIGH findings.
+- `--telegram` sends CRITICAL and HIGH findings, then the full weekly report (split into several messages if it is long).
+- Telegram is the only place reports are sent; they are also saved in `reports/`.
 - Each problem is sent **once**, then again only every 24 h while it stays broken (`--resend-hours N`).
 - When a problem is fixed, you get a ✅ RESOLVED message.
 - `--quick` is a fast hourly mode: Telegram only, no AI, no report, no leak checks (so it never marks a leak as resolved).
@@ -89,8 +83,8 @@ export MAIL_FROM=watchdog@example.bt MAIL_TO=it-team@example.bt
 ```cron
 # every hour: quick check + instant Telegram alerts
 5 * * * *  cd /opt/bt-watchdog && . ./env.sh && /usr/bin/python3 watchdog.py --quick >> quick.log 2>&1
-# Monday 08:00: full check + AI report by email + Telegram
-0 8 * * 1  cd /opt/bt-watchdog && . ./env.sh && /usr/bin/python3 watchdog.py --email --telegram >> run.log 2>&1
+# Monday 08:00: full check + AI report to Telegram
+0 8 * * 1  cd /opt/bt-watchdog && . ./env.sh && /usr/bin/python3 watchdog.py --telegram >> run.log 2>&1
 ```
 (Put the `export` lines in `env.sh` and run `chmod 600 env.sh`.) Weekly `[NEW]` tags compare against the last *full* run, so hourly runs don't affect them.
 
