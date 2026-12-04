@@ -16,6 +16,8 @@ GitHub Actions runs the checks on a schedule and sends everything to your Telegr
    |---|---|
    | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | alerts + weekly report (required) |
    | `ANTHROPIC_API_KEY` *(optional)* | AI-written summary at the top of the report |
+   | `NVD_API_KEY` *(optional)* | faster vulnerability (CVE) lookups; free at nvd.nist.gov/developers/request-an-api-key |
+   | `IPINFO_TOKEN` *(optional)* | more hosting lookups per month; free at ipinfo.io (not needed for a few sites) |
    | `SITES_TOML` *(optional)* | paste your whole site list here to keep it out of the repo; otherwise `sites.toml` is used |
 3. *(Optional)* **Variables** tab: `ANTHROPIC_MODEL`.
 4. **Actions → bt-watchdog → Run workflow** (mode `full`) to test it now. The report should arrive in Telegram within a minute or two.
@@ -49,7 +51,10 @@ See the setup and cron sections below.
 | HTTP → HTTPS redirect | missing = MEDIUM |
 | Security headers | HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy |
 | Software versions | old PHP / Apache / nginx / WordPress / Joomla / Drupal = HIGH |
-| Defacement | "hacked by"-style words = CRITICAL, big change vs baseline = HIGH |
+| Defacement | "hacked by"-style words = CRITICAL, big change vs baseline = HIGH; the report lists the text that was added and removed |
+| Known vulnerabilities (CVEs) | exact software versions the site reveals are looked up in the US NVD database; worst CVSS ≥ 7 = HIGH, ≥ 4 = MEDIUM (cached 7 days) |
+| Hosting | IP address, hosting company, country/city (Bhutan or abroad), and any CDN / website firewall / load balancer in front (Cloudflare, CloudFront, Akamai, F5, Imperva, …) |
+| Uptime % and speed trend | from saved history: % up over the last 7 days, average speed, and faster/slower than the week before |
 | Email DNS | missing SPF / DMARC, SPF `+all`, DMARC `p=none` |
 | Leaked files (only `permission = true`) | `.git`, `.env`, config/SQL backups, `server-status` = CRITICAL |
 
@@ -85,7 +90,7 @@ Each run is compared with the last one, so new problems are tagged `[NEW]` and f
 - Telegram is the only place reports are sent; they are also saved in `reports/`.
 - Each problem is sent **once**, then again only every 24 h while it stays broken (`--resend-hours N`).
 - When a problem is fixed, you get a ✅ RESOLVED message.
-- `--quick` is a fast hourly mode: Telegram only, no AI, no report, no leak checks (so it never marks a leak as resolved).
+- `--quick` is a fast hourly mode: Telegram only, no AI, no report, no hosting or CVE lookups, no leak checks (so it never marks a leak as resolved).
 
 ## Schedule (cron)
 ```cron

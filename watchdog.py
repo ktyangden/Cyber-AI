@@ -94,6 +94,13 @@ class SiteResult:
     tls_version: str | None = None
     tech: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    ip: str | None = None
+    hosting: str | None = None          # e.g. "AS137994 Bhutan National Bank limited"
+    country: str | None = None          # 2-letter code, e.g. "BT"
+    city: str | None = None
+    protection: list[str] = field(default_factory=list)   # CDN / WAF / load balancer seen
+    cves: list[dict] = field(default_factory=list)        # NVD results per detected software version
+    page_changes: dict = field(default_factory=dict)      # homepage text added/removed vs baseline
 
     def add(self, severity: str, check: str, message: str) -> None:
         self.findings.append(Finding(severity, check, message))
@@ -158,7 +165,10 @@ def http_get(url: str, cfg: dict, max_bytes: int = 500_000):
         resp, status = e, e.code
     body = resp.read(max_bytes)
     ms = int((time.monotonic() - start) * 1000)
-    headers = {k.lower(): v for k, v in resp.headers.items()}
+    headers: dict[str, str] = {}
+    for k, v in resp.headers.items():
+        k = k.lower()
+        headers[k] = f"{headers[k]}, {v}" if k in headers else v
     return status, headers, body, ms, resp.geturl()
 
 
@@ -257,6 +267,8 @@ def check_defacement(url: str, parsed: _TextExtractor, html: str, r: SiteResult,
     hits = [w for w in DEFACE_WORDS if w in low]
     if hits:
         r.add("critical", "defacement", f"Defacement words on homepage: {', '.join(hits)}. Check NOW.")
+        r.page_changes["suspicious"] = [_clip(line) for line in parsed.parts
+                                        if any(w in line.lower() for w in hits)][:5]
 
     digest = hashlib.sha256(text.encode()).hexdigest()
     row = db.execute("SELECT text, hash FROM baseline WHERE url = ?", (url,)).fetchone()
@@ -268,6 +280,9 @@ def check_defacement(url: str, parsed: _TextExtractor, html: str, r: SiteResult,
     if row[1] == digest:
         return
     ratio = difflib.SequenceMatcher(None, row[0], text).ratio()
+    if ratio < 0.85 or hits:
+        added, removed = text_changes(row[0].split("\n"), parsed.parts)
+        r.page_changes.update(percent=int((1 - ratio) * 100), added=added, removed=removed)
     if ratio < 0.5:
         r.add("high", "defacement", f"Homepage changed a lot ({int((1-ratio)*100)}% different from baseline). "
               "Could be a redesign or defacement. Look, then run --reset-baseline if OK.")
@@ -306,7 +321,160 @@ def check_leaks(base: str, r: SiteResult, cfg: dict) -> None:
         time.sleep(0.5)  # be gentle
 
 
-def check_site(site: dict, cfg: dict, db: sqlite3.Connection) -> SiteResult:
+def _clip(text: str, n: int = 150) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def text_changes(old: list[str], new: list[str], limit: int = 8) -> tuple[list[str], list[str]]:
+    """Lines of homepage text added and removed since the baseline."""
+    added, removed = [], []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op in ("replace", "delete"):
+            removed += [x for x in old[i1:i2] if len(x.strip()) > 2]
+        if op in ("replace", "insert"):
+            added += [x for x in new[j1:j2] if len(x.strip()) > 2]
+    dedupe = lambda xs: list(dict.fromkeys(_clip(x) for x in xs))[:limit]
+    return dedupe(added), dedupe(removed)
+
+
+# (what to look for, where, name). Header values / cookie names are matched in lower case.
+EDGE_SIGNS = [
+    ("cf-ray", "header", "Cloudflare (CDN + firewall)"),
+    ("cloudfront", "any", "Amazon CloudFront (CDN)"),
+    ("x-amz-cf-id", "header", "Amazon CloudFront (CDN)"),
+    ("akamai", "any", "Akamai (CDN)"),
+    ("x-akamai", "header", "Akamai (CDN)"),
+    ("fastly", "any", "Fastly (CDN)"),
+    ("x-azure-ref", "header", "Azure Front Door (CDN)"),
+    ("x-sucuri-id", "header", "Sucuri (website firewall)"),
+    ("x-iinfo", "header", "Imperva (website firewall)"),
+    ("incap_ses", "cookie", "Imperva (website firewall)"),
+    ("bigipserver", "cookie", "F5 BIG-IP (load balancer)"),
+    ("ts01", "cookie", "F5 Advanced WAF (website firewall)"),
+    ("barra_counter_session", "cookie", "Barracuda (website firewall)"),
+    ("fortiwafsid", "cookie", "FortiWeb (website firewall)"),
+    ("citrix_ns_id", "cookie", "Citrix NetScaler (load balancer)"),
+    ("ns_af", "cookie", "Citrix NetScaler (load balancer)"),
+]
+
+
+def check_hosting(host: str, headers: dict, r: SiteResult) -> None:
+    """IP address, hosting company, country, and any CDN / firewall in front."""
+    blob = " ".join(f"{k}: {v}" for k, v in headers.items()).lower()
+    cookies = headers.get("set-cookie", "").lower()
+    seen = []
+    for sign, where, name in EDGE_SIGNS:
+        hit = ((where == "header" and sign in headers) or (where == "cookie" and sign in cookies)
+               or (where == "any" and sign in blob))
+        if hit and name not in seen:
+            seen.append(name)
+    try:
+        r.ip = socket.gethostbyname(host)
+    except Exception:
+        r.protection = seen
+        return
+    try:
+        token = os.getenv("IPINFO_TOKEN")
+        q = f"https://ipinfo.io/{r.ip}/json" + (f"?token={token}" if token else "")
+        with urllib.request.urlopen(urllib.request.Request(q, headers={"Accept": "application/json"}),
+                                    timeout=10) as resp:
+            info = json.load(resp)
+        r.hosting, r.country, r.city = info.get("org"), info.get("country"), info.get("city")
+    except Exception as e:
+        print(f"  hosting lookup failed for {r.ip}: {e}", file=sys.stderr)
+    for brand in ("Cloudflare", "Akamai", "Fastly", "Imperva", "Incapsula", "Sucuri"):
+        name = next((n for _, _, n in EDGE_SIGNS if n.startswith(brand)), f"{brand} (CDN)")
+        if r.hosting and brand.lower() in r.hosting.lower() and name not in seen:
+            seen.append(name)
+    r.protection = seen
+
+
+# Detected software -> NVD product (CPE "vendor:product"). Only exact versions are looked up.
+CVE_PRODUCTS = [
+    ("Apache", r"apache/(\d+\.\d+\.\d+)", "apache:http_server"),
+    ("nginx", r"nginx/(\d+\.\d+\.\d+)", "*:nginx"),
+    ("PHP", r"php/(\d+\.\d+\.\d+)", "php:php"),
+    ("Microsoft IIS", r"microsoft-iis/(\d+\.\d+)", "microsoft:internet_information_services"),
+    ("OpenSSL", r"openssl/(\d+\.\d+\.\d+[a-z]?)", "openssl:openssl"),
+    ("LiteSpeed", r"litespeed/(\d+\.\d+(?:\.\d+)?)", "litespeedtech:litespeed_web_server"),
+    ("WordPress", r"^wordpress (\d+\.\d+(?:\.\d+)?)$", "wordpress:wordpress"),
+    ("Drupal", r"drupal (\d+\.\d+(?:\.\d+)?)", "drupal:drupal"),
+    ("Joomla", r"joomla!? (\d+\.\d+(?:\.\d+)?)", "joomla:joomla\\!"),
+]
+_nvd_last_call = 0.0
+
+
+def nvd_lookup(db: sqlite3.Connection, cpe: str) -> dict:
+    """Known CVEs for one product version from the NVD API, cached for 7 days."""
+    global _nvd_last_call
+    row = db.execute("SELECT fetched_at, data FROM cve_cache WHERE cpe = ?", (cpe,)).fetchone()
+    if row and dt.datetime.now() - dt.datetime.fromisoformat(row[0]) < dt.timedelta(days=7):
+        return json.loads(row[1])
+
+    key = os.getenv("NVD_API_KEY")
+    wait = (0.7 if key else 6.5) - (time.monotonic() - _nvd_last_call)  # NVD rate limit
+    if wait > 0:
+        time.sleep(wait)
+    q = ("https://services.nvd.nist.gov/rest/json/cves/2.0?noRejected&resultsPerPage=2000"
+         f"&virtualMatchString={urllib.parse.quote(cpe, safe=':*')}")
+    req = urllib.request.Request(q, headers={"User-Agent": "bt-watchdog", **({"apiKey": key} if key else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.load(resp)
+    finally:
+        _nvd_last_call = time.monotonic()
+
+    items = []
+    for v in data.get("vulnerabilities", []):
+        cve = v["cve"]
+        m = cve.get("metrics", {})
+        for k in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            if m.get(k):
+                d = m[k][0]
+                score = d["cvssData"].get("baseScore", 0)
+                sev = (d["cvssData"].get("baseSeverity") or d.get("baseSeverity") or "").upper()
+                break
+        else:
+            score, sev = 0, "UNKNOWN"
+        items.append((cve["id"], score, sev))
+    items.sort(key=lambda x: -x[1])
+    counts: dict[str, int] = {}
+    for _, _, sev in items:
+        counts[sev] = counts.get(sev, 0) + 1
+    summary = {"total": len(items), "counts": counts, "top": items[:5]}
+    db.execute("INSERT OR REPLACE INTO cve_cache(cpe, fetched_at, data) VALUES (?,?,?)",
+               (cpe, dt.datetime.now().isoformat(timespec="seconds"), json.dumps(summary)))
+    db.commit()
+    return summary
+
+
+def check_cves(r: SiteResult, db: sqlite3.Connection) -> None:
+    seen = set()
+    for t in r.tech:
+        low = t.lower()
+        if "unconfirmed" in low:
+            continue
+        for label, rx, product in CVE_PRODUCTS:
+            m = re.search(rx, low)
+            if not m or (product, m.group(1)) in seen:
+                continue
+            ver = m.group(1)
+            seen.add((product, ver))
+            try:
+                res = nvd_lookup(db, f"cpe:2.3:a:{product}:{ver}")
+            except Exception as e:
+                print(f"  CVE lookup failed for {label} {ver}: {e}", file=sys.stderr)
+                continue
+            r.cves.append({"product": label, "version": ver, **res})
+            if res["total"]:
+                cid, score, _ = res["top"][0]
+                sev = "high" if score >= 7 else "medium" if score >= 4 else "low"
+                r.add(sev, "cve", f"{label} {ver} has {res['total']} known vulnerabilities "
+                                  f"(worst {cid}, CVSS {score}). Confirm the version and update.")
+
+
+def check_site(site: dict, cfg: dict, db: sqlite3.Connection, deep: bool = True) -> SiteResult:
     url = site["url"]
     host = urllib.parse.urlparse(url).hostname or url
     r = SiteResult(name=site.get("name", host), url=url, owner=site.get("owner", ""))
@@ -330,6 +498,9 @@ def check_site(site: dict, cfg: dict, db: sqlite3.Connection) -> SiteResult:
         r.add("high", "https", "Site URL is plain HTTP, not HTTPS.")
     check_http_redirect(host, r, cfg)
     parsed = check_headers_and_tech(headers, html, r)
+    if deep:
+        check_hosting(host, headers, r)
+        check_cves(r, db)
     check_defacement(url, parsed, html, r, db)
     check_email_dns(host, r)
     if site.get("permission"):
@@ -348,6 +519,7 @@ def open_db() -> sqlite3.Connection:
         db.execute("ALTER TABLE runs ADD COLUMN kind TEXT DEFAULT 'full'")
     db.execute("CREATE TABLE IF NOT EXISTS alerts_sent(url TEXT, message TEXT, sent_at TEXT, "
                "check_name TEXT DEFAULT '', PRIMARY KEY(url, message))")
+    db.execute("CREATE TABLE IF NOT EXISTS cve_cache(cpe TEXT PRIMARY KEY, fetched_at TEXT, data TEXT)")
     if "check_name" not in {r[1] for r in db.execute("PRAGMA table_info(alerts_sent)")}:
         db.execute("ALTER TABLE alerts_sent ADD COLUMN check_name TEXT DEFAULT ''")
     return db
@@ -504,7 +676,40 @@ def bot_poll(db: sqlite3.Connection) -> bool:
 
 
 # -------------------------------------------------------------------- report
-def raw_report(results: list[SiteResult], prev: dict[str, dict]) -> str:
+COUNTRY = {"BT": "Bhutan", "IN": "India", "SG": "Singapore", "US": "United States", "GB": "United Kingdom",
+           "DE": "Germany", "NL": "Netherlands", "FR": "France", "JP": "Japan", "HK": "Hong Kong",
+           "AU": "Australia", "CA": "Canada", "IE": "Ireland", "BD": "Bangladesh", "NP": "Nepal", "TH": "Thailand"}
+
+
+def site_trend(db: sqlite3.Connection, url: str) -> str:
+    """Uptime % and average speed for the last 7 days, compared with the 7 days before."""
+    now = dt.datetime.now()
+    week, prev_week = now - dt.timedelta(days=7), now - dt.timedelta(days=14)
+    cur, old = [], []
+    for run_at, results in db.execute("SELECT run_at, results FROM runs WHERE run_at >= ?",
+                                      (prev_week.isoformat(timespec="seconds"),)):
+        for x in json.loads(results):
+            if x["url"] == url:
+                (cur if dt.datetime.fromisoformat(run_at) >= week else old).append(x)
+    if len(cur) < 2:
+        return "not enough history yet (needs a few checks)"
+    up = [x for x in cur if x["up"]]
+    text = f"{100 * len(up) / len(cur):.1f}% up in the last 7 days ({len(cur)} checks)"
+    avg = lambda xs: sum(x["response_ms"] for x in xs) / len(xs)
+    timed = [x for x in up if x.get("response_ms") is not None]
+    if not timed:
+        return text
+    text += f", average {avg(timed):.0f} ms"
+    old_timed = [x for x in old if x["up"] and x.get("response_ms") is not None]
+    if old_timed:
+        change = (avg(timed) - avg(old_timed)) / avg(old_timed) * 100
+        trend = ("about the same as" if abs(change) < 15 else
+                 f"{abs(change):.0f}% {'slower' if change > 0 else 'faster'} than")
+        text += f", {trend} the week before ({avg(old_timed):.0f} ms)"
+    return text
+
+
+def raw_report(results: list[SiteResult], prev: dict[str, dict], db: sqlite3.Connection | None = None) -> str:
     today = dt.date.today().isoformat()
     lines = [f"# bt-watchdog raw results — {today}", ""]
     counts = {"ok": 0}
@@ -516,8 +721,27 @@ def raw_report(results: list[SiteResult], prev: dict[str, dict]) -> str:
         lines.append(f"## {r.name} ({r.url}) — worst: {r.worst.upper()}")
         lines.append(f"- Owner: {r.owner} | Up: {r.up} | HTTP {r.status} | {r.response_ms} ms | "
                      f"SSL days left: {r.ssl_days_left} | TLS: {r.tls_version}")
+        if db is not None:
+            lines.append(f"- Uptime & speed: {site_trend(db, r.url)}")
+        if r.ip:
+            where = COUNTRY.get(r.country or "", r.country or "unknown country")
+            place = f"{where}{', ' + r.city if r.city else ''}"
+            loc = f"in {place}" if r.country == "BT" else f"ABROAD: {place}" if r.country else "location unknown"
+            lines.append(f"- Hosting: IP {r.ip} | {r.hosting or 'provider unknown'} | {loc}")
+            lines.append(f"- Protection: {', '.join(r.protection) if r.protection else 'no CDN or website firewall detected'}")
         if r.tech:
             lines.append(f"- Software seen: {'; '.join(r.tech)}")
+        if r.cves:
+            lines.append("- Known vulnerabilities (NVD, matched by version number; hosting providers "
+                         "sometimes patch without changing it):")
+            for c in r.cves:
+                if not c["total"]:
+                    lines.append(f"  - {c['product']} {c['version']}: none known")
+                    continue
+                order = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+                counts = ", ".join(f"{c['counts'][k]} {k.lower()}" for k in order if c["counts"].get(k))
+                worst = ", ".join(f"{i} ({sc})" for i, sc, _ in c["top"])
+                lines.append(f"  - {c['product']} {c['version']}: {c['total']} ({counts}). Worst: {worst}")
         old = prev.get(r.url)
         if old:
             old_msgs = {f["message"] for f in old["findings"]}
@@ -532,6 +756,14 @@ def raw_report(results: list[SiteResult], prev: dict[str, dict]) -> str:
             lines.append(f"- [{f.severity.upper()}] ({f.check}) {f.message}{new_tag}")
         if not r.findings:
             lines.append("- No problems found.")
+        ch = r.page_changes
+        if ch.get("suspicious"):
+            lines.append("- Suspicious homepage text:")
+            lines += [f"  ! {x}" for x in ch["suspicious"]]
+        if ch.get("added") or ch.get("removed"):
+            lines.append(f"- Homepage text changes vs baseline ({ch.get('percent', '?')}% different):")
+            lines += [f"  + {x}" for x in ch.get("added", [])]
+            lines += [f"  - {x}" for x in ch.get("removed", [])]
         lines.append("")
     return "\n".join(lines)
 
@@ -545,7 +777,11 @@ Write the report in plain, simple English for a non-technical manager:
    and a concrete fix step for the web admin.
 3. "Fix soon" list: medium items, short.
 4. "Good news": things fixed since last run, sites with no problems.
-Do not invent findings that are not in the data. Keep it under 500 words.
+5. "Site health": one line per site with uptime %, speed trend, where it is hosted
+   (Bhutan or abroad) and whether a CDN/firewall protects it.
+If homepage text changed, say what changed in plain words. For known vulnerabilities (CVEs),
+say they are matched by version number and should be confirmed with the web admin.
+Do not invent findings that are not in the data. Keep it under 600 words.
 {dzongkha}
 RAW RESULTS:
 {raw}"""
@@ -627,7 +863,7 @@ def main() -> int:
         print(f"Checking {s['url']} ...", flush=True)
         if args.quick:
             s = {**s, "permission": False}  # skip leak checks on frequent runs
-        results.append(check_site(s, cfg, db))
+        results.append(check_site(s, cfg, db, deep=not args.quick))
     db.execute("INSERT INTO runs(run_at, results, kind) VALUES (?, ?, ?)",
                (dt.datetime.now().isoformat(timespec="seconds"),
                 json.dumps([asdict(r) for r in results]), kind))
@@ -644,7 +880,7 @@ def main() -> int:
     if args.quick:
         return 2 if any(r.worst == "critical" for r in results) else 0
 
-    raw = raw_report(results, prev)
+    raw = raw_report(results, prev, db)
     report = raw
     if not args.no_ai:
         try:

@@ -30,6 +30,8 @@ jobs:
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}     # optional: faster CVE lookups
+      IPINFO_TOKEN: ${{ secrets.IPINFO_TOKEN }}   # optional: more hosting lookups per month
     steps:
       - uses: actions/checkout@v4
 
