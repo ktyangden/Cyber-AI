@@ -1,0 +1,74 @@
+name: bt-watchdog
+
+on:
+  schedule:
+    - cron: "5 * * * *"   # every hour: quick check, Telegram alerts only
+    - cron: "0 2 * * 1"   # Monday 08:00 Bhutan time (02:00 UTC): full check + report
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "quick = alerts only, full = alerts + weekly report"
+        type: choice
+        options: [full, quick]
+        default: full
+
+# Never run two checks at once (they share the history cache).
+concurrency:
+  group: bt-watchdog
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WATCHDOG_DATA: ${{ github.workspace }}/data
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # History (baselines, past runs, alert state) lives in the Actions cache, never in git.
+      - name: Restore history
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: watchdog-data-${{ github.run_id }}
+          restore-keys: watchdog-data-
+
+      - name: Run checks
+        env:
+          SITES_TOML: ${{ secrets.SITES_TOML }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (github.event.schedule == '0 2 * * 1' && 'full' || 'quick') }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID secrets are not set"; exit 1
+          fi
+          config=sites.toml
+          if [ -n "$SITES_TOML" ]; then
+            printf '%s\n' "$SITES_TOML" > "$RUNNER_TEMP/sites.toml"
+            config="$RUNNER_TEMP/sites.toml"
+          fi
+          if [ "$MODE" = "full" ]; then flags="--telegram"; else flags="--quick"; fi
+          echo "Mode: $MODE"
+          # Exit code 2 = a CRITICAL finding. That is already sent to Telegram,
+          # so it should not fail the job (the history must still be saved).
+          code=0
+          python watchdog.py --config "$config" $flags || code=$?
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then exit "$code"; fi
+
+      - name: Save history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: watchdog-data-${{ github.run_id }}

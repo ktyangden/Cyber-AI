@@ -3,29 +3,26 @@
 Weekly security health check for .bt websites, with an AI-written report.
 Pure Python 3.11+ standard library, so nothing to `pip install`.
 
-## Option A: run on GitHub (Actions + Pages), no server needed
+## Option A: run on GitHub Actions, no server needed
 
-GitHub Actions runs the checks on a schedule (hourly quick check, full check every Monday 08:00 Bhutan time) and publishes the dashboard to GitHub Pages.
-
-> ⚠️ **Read this first.** On normal GitHub plans (Free/Pro/Team) a Pages site is **public to the whole internet**, even when the repo is private. So by default the workflow publishes a **safe status page only** (up/down, speed, SSL days), with no findings, software versions or reports. Full details go to you by **Telegram** only.
-> Publish the full dashboard (`PAGES_MODE=full`) **only** with GitHub Enterprise Cloud and the Pages visibility set to **Private**.
+GitHub Actions runs the checks on a schedule and sends everything to your Telegram bot. Nothing is published on the web.
+- **Every hour:** quick check, Telegram alerts for CRITICAL/HIGH problems only.
+- **Every Monday 08:00 Bhutan time:** full check, alerts, then the full weekly report to Telegram.
 
 ### Steps
-1. Create a new repo on GitHub (private recommended). Upload all files from this folder, including the hidden `.github` folder and `.gitignore`.
-   - Easiest: `git init && git add . && git commit -m "bt-watchdog" && git branch -M main && git remote add origin https://github.com/<you>/<repo>.git && git push -u origin main`
-   - Web upload also works: **Add file → Upload files** and drag in the folder contents. On a Mac, press `Cmd+Shift+.` in Finder to show the hidden `.github` folder.
-2. **Settings → Pages → Build and deployment → Source: GitHub Actions.**
-3. **Settings → Secrets and variables → Actions → Secrets.** Add what you use:
+1. Push this folder to a GitHub repo (private recommended), including the hidden `.github` folder.
+2. **Settings → Secrets and variables → Actions → Secrets.** Add:
    | Secret | Needed for |
    |---|---|
-   | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | instant alerts + weekly report |
-   | `ANTHROPIC_API_KEY` | AI weekly report (skipped if not set) |
+   | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | alerts + weekly report (required) |
+   | `ANTHROPIC_API_KEY` *(optional)* | AI-written summary at the top of the report |
    | `SITES_TOML` *(optional)* | paste your whole site list here to keep it out of the repo; otherwise `sites.toml` is used |
-4. *(Optional)* **Variables** tab: `PAGES_MODE` = `public` (default) or `full`; `ANTHROPIC_MODEL`.
-5. **Actions → bt-watchdog → Run workflow** to test it now. Your status page appears at `https://<you>.github.io/<repo>/`.
+3. *(Optional)* **Variables** tab: `ANTHROPIC_MODEL`.
+4. **Actions → bt-watchdog → Run workflow** (mode `full`) to test it now. The report should arrive in Telegram within a minute or two.
 
 ### Good to know
 - History (baselines, past runs, alert state) is stored in the **Actions cache**, never in git. If the cache is cleared, the next run starts a new baseline.
+- A CRITICAL finding does not fail the run; it is sent to Telegram instead. A red run means something else broke: open its log.
 - GitHub scheduled runs can start a few minutes late. In repos with no commits for 60 days, GitHub pauses scheduled runs; re-enable them in the Actions tab.
 - **Public repos have public Action logs.** The logs only show which URLs were checked, not the findings, but a private repo is still safer.
 - GitHub's runners are outside Bhutan. If a site blocks foreign IPs, it will show as "down" here; run that site from a local server instead (Option B).

@@ -1,0 +1,7 @@
+# local run data: never commit
+watchdog.db
+reports/
+data/
+env.sh
+__pycache__/
+site/
