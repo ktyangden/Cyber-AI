@@ -20,6 +20,17 @@ GitHub Actions runs the checks on a schedule and sends everything to your Telegr
 3. *(Optional)* **Variables** tab: `ANTHROPIC_MODEL`.
 4. **Actions → bt-watchdog → Run workflow** (mode `full`) to test it now. The report should arrive in Telegram within a minute or two.
 
+### Ask the bot for reports
+Send these to your bot in Telegram (with or without `/`):
+| Command | Reply |
+|---|---|
+| `report` | the latest full report |
+| `status` | one line per site from the latest check (up/down, speed, SSL days, worst problem) |
+| `check` | runs a fresh full check now; the report arrives a few minutes later |
+| `help` | the list of commands |
+
+The `bt-watchdog bot` workflow looks for new messages **every 5 minutes**, so replies take about 5–15 minutes (GitHub can start scheduled runs late). Only the chat in `TELEGRAM_CHAT_ID` gets answers; messages from anyone else are ignored. On a public repo these runs are free; on a private repo they use about 9,000 Actions minutes a month, more than the free 2,000, so slow the schedule in `.github/workflows/bot.yml` there.
+
 ### Good to know
 - History (baselines, past runs, alert state) is stored in the **Actions cache**, never in git. If the cache is cleared, the next run starts a new baseline.
 - A CRITICAL finding does not fail the run; it is sent to Telegram instead. A red run means something else broke: open its log.

@@ -426,6 +426,83 @@ def send_alerts(results: list[SiteResult], db: sqlite3.Connection, resend_hours:
     return len(lines) + len(resolved)
 
 
+# ----------------------------------------------------------------------- bot
+BOT_HELP = ("🛡 bt-watchdog bot\n\n"
+            "report — latest full report\n"
+            "status — quick status of every site (latest check)\n"
+            "check — run a fresh full check now (report in a few minutes)\n"
+            "help — this message")
+
+
+def telegram_api(method: str, params: dict) -> dict:
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN not set")
+    data = urllib.parse.urlencode(params).encode()
+    with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/{method}", data=data, timeout=30) as r:
+        return json.load(r)
+
+
+def latest_report_text() -> str:
+    reports = sorted(REPORT_DIR.glob("report_*.md")) if REPORT_DIR.exists() else []
+    if not reports:
+        return "No report yet. Send \"check\" to run one now."
+    p = reports[-1]
+    return f"📋 Latest report — {p.stem.removeprefix('report_')}\n\n" + p.read_text(encoding="utf-8")
+
+
+def status_text(db: sqlite3.Connection) -> str:
+    row = db.execute("SELECT run_at, kind, results FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    if not row:
+        return "No checks have run yet. Send \"check\" to run one now."
+    run_at, kind, results = row
+    lines = [f"📊 Status — last {kind} check {run_at.replace('T', ' ')} (GitHub time, UTC)", ""]
+    for r in json.loads(results):
+        fs = r["findings"]
+        worst = min((f["severity"] for f in fs), key=SEVERITY_ORDER.get) if fs else "ok"
+        icon = SEV_ICON.get(worst, "✅")
+        state = f"UP, HTTP {r['status']}, {r['response_ms']} ms" if r["up"] else "DOWN"
+        ssl_txt = f", SSL {r['ssl_days_left']} days" if r.get("ssl_days_left") is not None else ""
+        lines.append(f"{icon} {r['name']} — {state}{ssl_txt}, worst: {worst.upper()}")
+    return "\n".join(lines)
+
+
+def bot_poll(db: sqlite3.Connection) -> bool:
+    """Answer commands sent to the bot since the last poll. Only the chat in
+    TELEGRAM_CHAT_ID is answered; anyone else is ignored. Returns True when a
+    fresh check was requested."""
+    chat = str(os.getenv("TELEGRAM_CHAT_ID", ""))
+    if not chat:
+        raise RuntimeError("TELEGRAM_CHAT_ID not set")
+    updates = telegram_api("getUpdates", {"timeout": 0, "allowed_updates": '["message"]'}).get("result", [])
+    if not updates:
+        print("Bot: no new messages.")
+        return False
+    # Confirm them first, so a message that fails is not answered again every 5 minutes.
+    telegram_api("getUpdates", {"offset": updates[-1]["update_id"] + 1, "timeout": 0})
+
+    want_check = False
+    for u in updates:
+        msg = u.get("message") or {}
+        if str(msg.get("chat", {}).get("id")) != chat:
+            print("Bot: ignored a message from another chat.")
+            continue
+        words = (msg.get("text") or "").strip().split()
+        cmd = words[0].lower().lstrip("/").split("@")[0] if words else ""
+        if cmd == "report":
+            telegram_send(latest_report_text())
+        elif cmd == "status":
+            telegram_send(status_text(db))
+        elif cmd == "check":
+            if not want_check:
+                want_check = True
+                telegram_send("🔎 Starting a fresh full check. The report will arrive in a few minutes.")
+        else:
+            telegram_send(BOT_HELP)
+        print(f"Bot: answered \"{cmd or '(empty)'}\".")
+    return want_check
+
+
 # -------------------------------------------------------------------- report
 def raw_report(results: list[SiteResult], prev: dict[str, dict]) -> str:
     today = dt.date.today().isoformat()
@@ -513,7 +590,17 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true",
                     help="fast alert run (e.g. hourly): no AI, no report file, no leak checks; implies --telegram")
     ap.add_argument("--resend-hours", type=int, default=24, help="re-alert a still-broken item after N hours")
+    ap.add_argument("--bot", action="store_true",
+                    help="answer Telegram commands (report / status / check / help) and exit")
     args = ap.parse_args()
+
+    if args.bot:
+        want_check = bot_poll(open_db())
+        out = os.getenv("GITHUB_OUTPUT")
+        if out:  # tell the workflow whether to start a full check
+            with open(out, "a") as f:
+                f.write(f"check={'true' if want_check else 'false'}\n")
+        return 0
     if args.quick:
         args.telegram, args.no_ai = True, True
 

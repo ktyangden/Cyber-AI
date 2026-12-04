@@ -1,0 +1,50 @@
+name: bt-watchdog bot
+
+# Answers Telegram commands (report / status / check / help).
+# GitHub cannot receive messages instantly, so this looks for new ones every
+# 5 minutes; GitHub may start scheduled runs a few minutes late.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bt-watchdog-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # lets "check" start the main bt-watchdog workflow
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      WATCHDOG_DATA: ${{ github.workspace }}/data
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Read-only: the bot never saves the history, so it cannot clash with the checks.
+      - name: Restore latest reports
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: watchdog-data-none
+          restore-keys: watchdog-data-
+
+      - name: Answer messages
+        id: bot
+        run: python watchdog.py --bot
+
+      - name: Start a fresh full check
+        if: steps.bot.outputs.check == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run watchdog.yml --ref "${{ github.ref_name }}" -f mode=full
